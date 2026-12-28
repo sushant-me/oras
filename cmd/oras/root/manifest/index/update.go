@@ -111,7 +111,7 @@ If the index does not change, for example because a manifest to add is already i
 			opts.RawReference = args[0]
 			for _, manifestRef := range opts.removeArguments {
 				if !contentutil.IsDigest(manifestRef) {
-					return fmt.Errorf("remove: %s is not a digest", manifestRef)
+					return oerrors.Usage(fmt.Errorf("remove: %s is not a digest", manifestRef))
 				}
 			}
 			if err := option.Parse(cmd, &opts); err != nil {
