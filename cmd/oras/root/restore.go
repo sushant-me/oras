@@ -203,6 +203,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 
 	// required flag
 	cmd.Flags().StringVar(&opts.input, "input", "", "path to the OCI layout, either a tar archive (*.tar) or a directory")
+	_ = cmd.MarkFlagRequired("input")
 	// optional flags
 	cmd.Flags().BoolVar(&opts.includeReferrers, "include-referrers", true, "restore artifacts including their referrers (overrides the rules file when explicitly set)")
 	cmd.Flags().BoolVar(&opts.excludeReferrers, "exclude-referrers", false, "restore artifacts excluding their referrers")
