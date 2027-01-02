@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 )
 
 // ReadLine reads a line from the reader with trailing \r dropped.
@@ -109,10 +110,17 @@ type contextReader struct {
 
 // NewContextReader returns a reader that stops reading when ctx is done. The
 // background read starts on the first Read, so an unused reader never consumes
-// input.
+// input. A regular file is returned unwrapped: its reads do not block on
+// external input, and preserving Seek lets callers replay the content for
+// upload retries.
 func NewContextReader(ctx context.Context, r io.Reader) io.Reader {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if f, ok := r.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
+			return r
+		}
 	}
 	return &contextReader{
 		ctx: ctx,

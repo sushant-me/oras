@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -160,6 +161,41 @@ func TestNewContextReader_DoesNotReadUntilRead(t *testing.T) {
 	}
 	if string(got) != "hello" {
 		t.Errorf("ReadAll() = %q, want %q", got, "hello")
+	}
+}
+
+func TestNewContextReader_RegularFileUnwrapped(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "stdin-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("hello"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	r := iotest.NewContextReader(context.Background(), f)
+	if got, ok := r.(*os.File); !ok || got != f {
+		t.Fatalf("NewContextReader returned %T, want the original *os.File", r)
+	}
+	got, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v", err)
+	}
+	if string(got) != "hello" {
+		t.Errorf("ReadAll() = %q, want %q", got, "hello")
+	}
+	if _, err := r.(io.Seeker).Seek(0, io.SeekStart); err != nil {
+		t.Fatalf("Seek() error = %v", err)
+	}
+	replay, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("ReadAll() after Seek error = %v", err)
+	}
+	if string(replay) != "hello" {
+		t.Errorf("ReadAll() after Seek = %q, want %q", replay, "hello")
 	}
 }
 
