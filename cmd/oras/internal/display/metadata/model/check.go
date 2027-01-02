@@ -37,6 +37,11 @@ type Check struct {
 	Artifacts []CheckedArtifact `json:"artifacts"`
 	// Layout is set when a whole OCI image layout is checked.
 	Layout *CheckedLayout `json:"layout,omitempty"`
+	// Problems lists findings that belong to the source rather than to an
+	// artifact, such as a missing or invalid oci-layout file found while a tag
+	// or digest is checked in an OCI image layout. It is empty for registry
+	// checks and for a whole-layout check, whose layout problems are in Layout.
+	Problems []CheckFinding `json:"problems,omitempty"`
 }
 
 // CheckResult is what a check found in an artifact or a layout.

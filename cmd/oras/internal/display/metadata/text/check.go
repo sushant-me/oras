@@ -62,6 +62,17 @@ func (h *checkHandler) Render() error {
 			return err
 		}
 	}
+	if len(h.result.Problems) > 0 {
+		lines := []string{fmt.Sprintf("Layout problems: %d", len(h.result.Problems))}
+		for _, f := range h.result.Problems {
+			lines = append(lines, findingLine(f))
+		}
+		for _, line := range lines {
+			if err := h.printer.Println(line); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

@@ -214,6 +214,12 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 		if err != nil {
 			return fmt.Errorf("invalid argument %q: %w", opts.RawReference, err)
 		}
+		// A tag or digest check reads index.json and the blobs without opening
+		// the layout through oras-go, so validate the oci-layout file here. The
+		// content is still checked and reported; one run shows both problems.
+		if f := checkLayoutFile(opts.Path); f != nil {
+			layout.problems = append(layout.problems, *f)
+		}
 		src = layout
 	} else {
 		repo, err := opts.NewReadonlyTarget(ctx, opts.Common, logger)
@@ -262,6 +268,7 @@ func runCheckSession(ctx context.Context, src oras.ReadOnlyTarget, repository st
 		remembered:  make(map[descKey]checkFinding),
 		referrers:   referrers,
 		requested:   make(map[digest.Digest]bool),
+		problems:    checkSourceProblems(src),
 	}
 
 	defer session.stopProgress()
@@ -379,15 +386,37 @@ func (o checkOutput) report(check *model.Check) error {
 			return fmt.Errorf("check failed: %d layout problems", problems)
 		}
 	}
+	layoutProblems := len(check.Problems)
 	if len(check.Artifacts) == 1 {
 		artifact := check.Artifacts[0]
-		return fmt.Errorf("check failed: %d of %d nodes did not pass", len(artifact.Failures), artifact.Verified+len(artifact.Failures))
+		nodes := len(artifact.Failures)
+		switch {
+		case nodes > 0 && layoutProblems > 0:
+			return fmt.Errorf("check failed: %d of %d nodes did not pass; %d layout problems", nodes, artifact.Verified+nodes, layoutProblems)
+		case nodes > 0:
+			return fmt.Errorf("check failed: %d of %d nodes did not pass", nodes, artifact.Verified+nodes)
+		case layoutProblems == 1:
+			return errors.New("check failed: 1 layout problem")
+		case layoutProblems > 1:
+			return fmt.Errorf("check failed: %d layout problems", layoutProblems)
+		default:
+			return fmt.Errorf("check failed: %d of %d nodes did not pass", nodes, artifact.Verified+nodes)
+		}
 	}
 	failed := 0
 	for _, artifact := range check.Artifacts {
 		if !artifact.OK {
 			failed++
 		}
+	}
+	if layoutProblems > 0 {
+		if failed == 0 {
+			if layoutProblems == 1 {
+				return errors.New("check failed: 1 layout problem")
+			}
+			return fmt.Errorf("check failed: %d layout problems", layoutProblems)
+		}
+		return fmt.Errorf("check failed: %d of %d artifacts did not pass; %d layout problems", failed, len(check.Artifacts), layoutProblems)
 	}
 	return fmt.Errorf("check failed: %d of %d artifacts did not pass", failed, len(check.Artifacts))
 }
@@ -774,6 +803,8 @@ type checkSession struct {
 	referrers *referrerCheck
 	// requested are the artifacts the user asked for, by manifest digest.
 	requested map[digest.Digest]bool
+	// problems are layout-level findings reported alongside the artifacts.
+	problems []checkFinding
 }
 
 // resolve turns each requested reference into an artifact. One reference that
@@ -961,10 +992,11 @@ func (s *checkSession) remember(groups ...[]checkFinding) {
 // and reports the artifacts.
 func (s *checkSession) render(complete bool, artifacts []model.CheckedArtifact) error {
 	s.stopProgress()
-	check := &model.Check{OK: complete, Complete: complete, Artifacts: artifacts}
+	check := &model.Check{OK: complete, Complete: complete, Artifacts: artifacts, Problems: modelFindings(s.problems)}
 	for _, artifact := range artifacts {
 		check.OK = check.OK && artifact.OK
 	}
+	check.OK = check.OK && len(s.problems) == 0
 	return s.out.report(check)
 }
 
@@ -972,6 +1004,44 @@ func (s *checkSession) render(complete bool, artifacts []model.CheckedArtifact) 
 // that was found so far has been rendered as incomplete.
 func stoppedError(why error) error {
 	return fmt.Errorf("check stopped before it finished: %w", why)
+}
+
+// checkSourceProblems returns layout-level findings carried by a check source.
+type checkProblemSource interface {
+	CheckProblems() []checkFinding
+}
+
+func checkSourceProblems(src any) []checkFinding {
+	if p, ok := src.(checkProblemSource); ok {
+		return p.CheckProblems()
+	}
+	return nil
+}
+
+// checkLayoutFile validates the oci-layout file of a layout directory or tar
+// archive. The messages match the whole-layout check for the same target:
+// oci.Verify reports them for a directory and checkTarOCILayout for an archive.
+func checkLayoutFile(layoutPath string) *checkFinding {
+	info, err := os.Stat(layoutPath)
+	if err != nil {
+		return &checkFinding{path: ocispec.ImageLayoutFile, class: classInvalid, err: err}
+	}
+	if !info.IsDir() {
+		return checkTarOCILayout(layoutPath)
+	}
+	f, err := os.DirFS(layoutPath).Open(ocispec.ImageLayoutFile)
+	if err != nil {
+		return &checkFinding{path: ocispec.ImageLayoutFile, class: classInvalid, err: fmt.Errorf("failed to open OCI layout file: %w", err)}
+	}
+	defer f.Close()
+	var layout ocispec.ImageLayout
+	if err := json.NewDecoder(f).Decode(&layout); err != nil {
+		return &checkFinding{path: ocispec.ImageLayoutFile, class: classInvalid, err: fmt.Errorf("failed to decode OCI layout file: %w", err)}
+	}
+	if layout.Version != ocispec.ImageLayoutVersion {
+		return &checkFinding{path: ocispec.ImageLayoutFile, class: classInvalid, err: fmt.Errorf("imageLayoutVersion %q: %w", layout.Version, errdef.ErrUnsupportedVersion)}
+	}
+	return nil
 }
 
 // checkTags is the tag to record for a reference. A digest has none.
@@ -1433,6 +1503,15 @@ type manifestFields struct {
 type checkLayout struct {
 	content.ReadOnlyStorage
 	manifests []ocispec.Descriptor
+	// problems are findings about the layout itself, such as a missing or
+	// invalid oci-layout file, found before the requested references are walked.
+	problems []checkFinding
+}
+
+// CheckProblems returns layout-level findings to report with the artifact
+// results. It is read by runCheckSession through checkSourceProblems.
+func (l *checkLayout) CheckProblems() []checkFinding {
+	return l.problems
 }
 
 func newCheckLayout(layoutPath string) (*checkLayout, error) {
