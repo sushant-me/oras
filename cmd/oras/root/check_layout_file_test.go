@@ -196,3 +196,80 @@ func Test_check_tagLayoutProblemWithSeveralTags(t *testing.T) {
 		t.Errorf("artifact = %+v, want 3 verified nodes under tags v1 and v2", a)
 	}
 }
+
+func Test_check_tagLayoutProblemWithNodeFailure(t *testing.T) {
+	b := newLayoutBuilder(t)
+	layer := b.blob(testLayerType, []byte("node and layout problem layer"))
+	manifest, _ := b.image(nil, layer)
+	b.tag(manifest, "v1")
+	if err := os.Remove(b.blobPath(layer)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(b.dir, ocispec.ImageLayoutFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runCheckCmd(t, "--oci-layout", b.dir+":v1")
+	if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 3 nodes did not pass; 1 layout problems") {
+		t.Fatalf("err = %v, want a combined node and layout failure\n%s", err, out)
+	}
+	for _, want := range []string{"Missing:", "Layout problems: 1", "Invalid: oci-layout:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+func Test_check_tagLayoutProblemWithSeveralArtifacts(t *testing.T) {
+	newTwoArtifactLayout := func(t *testing.T, failFirst bool) *layoutBuilder {
+		t.Helper()
+		b := newLayoutBuilder(t)
+		firstLayer := b.blob(testLayerType, []byte("first artifact layer"))
+		first, _ := b.image(nil, firstLayer)
+		second, _ := b.image(nil, b.blob(testLayerType, []byte("second artifact layer")))
+		b.tag(first, "v1")
+		b.tag(second, "v2")
+		if failFirst {
+			if err := os.Remove(b.blobPath(firstLayer)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Remove(filepath.Join(b.dir, ocispec.ImageLayoutFile)); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	t.Run("both artifacts pass", func(t *testing.T) {
+		b := newTwoArtifactLayout(t, false)
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", b.dir+":v1,v2")
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 layout problem") {
+			t.Fatalf("err = %v, want 1 layout problem", err)
+		}
+		got := decodeCheck(t, stdout)
+		if got.OK || !got.Complete || len(got.Problems) != 1 {
+			t.Fatalf("result = %+v, want one layout problem and a failing check", got)
+		}
+		if len(got.Artifacts) != 2 {
+			t.Fatalf("artifacts = %+v, want two", got.Artifacts)
+		}
+		for _, a := range got.Artifacts {
+			if !a.OK || a.Verified != 3 {
+				t.Errorf("artifact = %+v, want its 3 nodes verified", a)
+			}
+		}
+	})
+
+	t.Run("one artifact fails", func(t *testing.T) {
+		b := newTwoArtifactLayout(t, true)
+		out, err := runCheckCmd(t, "--oci-layout", b.dir+":v1,v2")
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 2 artifacts did not pass; 1 layout problems") {
+			t.Fatalf("err = %v, want a combined artifact and layout failure\n%s", err, out)
+		}
+		for _, want := range []string{"Missing:", "Layout problems: 1", "Invalid: oci-layout:"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output does not contain %q:\n%s", want, out)
+			}
+		}
+	})
+}
